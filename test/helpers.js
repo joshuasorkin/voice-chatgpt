@@ -1,0 +1,144 @@
+// In-memory stand-ins for MongoDB, OpenAI and the Twilio REST client, plus a
+// helper that runs the app on a random port and signs requests the way Twilio does.
+
+import http from 'node:http';
+import twilio from 'twilio';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config.js';
+import PersonalityCache from '../PersonalityCache.js';
+
+export const AUTH_TOKEN = 'test-auth-token';
+export const TWILIO_NUMBER = '+15550001111';
+
+export class FakeDatabase {
+    constructor(collections = {}) {
+        this.collections = structuredClone(collections);
+    }
+    #collection(name) {
+        return (this.collections[name] ??= []);
+    }
+    #matches(document, query) {
+        return Object.entries(query).every(([key, value]) => document[key] === value);
+    }
+    async getDocument(name, query) {
+        const document = this.#collection(name).find(d => this.#matches(d, query));
+        return document ? structuredClone(document) : null;
+    }
+    async getOrCreateDocument(name, query, data) {
+        const existing = await this.getDocument(name, query);
+        if (existing) return existing;
+        this.#collection(name).push(structuredClone(data));
+        return structuredClone(data);
+    }
+    async createDocument(name, data) {
+        this.#collection(name).push(structuredClone(data));
+    }
+    async pushToDocumentArray(name, keyDocument, valueDocument, keyUpdate, valueUpdate) {
+        const document = this.#collection(name).find(d => d[keyDocument] === valueDocument);
+        if (!document) return { matchedCount: 0, modifiedCount: 0 };
+        (document[keyUpdate] ??= []).push(structuredClone(valueUpdate));
+        return { matchedCount: 1, modifiedCount: 1 };
+    }
+    async getCollectionAsDictionary(name, key) {
+        return Object.fromEntries(this.#collection(name).map(d => [d[key], structuredClone(d)]));
+    }
+}
+
+// Stands in for OpenAIUtility. `reply` is a string, an Error to throw, or a
+// function of (userMessages, personality).
+export class FakeOpenAI {
+    constructor(reply = 'Sure thing. What else would you like to know?') {
+        this.reply = reply;
+        this.requests = [];
+    }
+    async chatGPTGenerate(userMessages, personality) {
+        this.requests.push({ userMessages: structuredClone(userMessages), personality });
+        if (this.reply instanceof Error) throw this.reply;
+        return typeof this.reply === 'function' ? this.reply(userMessages, personality) : this.reply;
+    }
+}
+
+export class FakeTwilioClient {
+    constructor(status = 'in-progress') {
+        this.status = status;
+        this.updates = [];
+    }
+    calls(sid) {
+        return {
+            fetch: async () => ({ sid, status: this.status }),
+            update: async params => { this.updates.push({ sid, ...params }); return { sid }; },
+        };
+    }
+}
+
+export const testPersonality = {
+    name: 'tester',
+    response_initial: 'Hello, test caller!',
+    response_default: 'Anything else?',
+    messages: [{ role: 'system', content: 'Be a test.' }],
+};
+
+export async function startApp({
+    env = {},
+    openAIUtility = new FakeOpenAI(),
+    twilioClient = new FakeTwilioClient(),
+    database = new FakeDatabase(),
+} = {}) {
+    const config = loadConfig({
+        TWILIO_AUTH_TOKEN: AUTH_TOKEN,
+        TWILIO_SAY_VOICE: 'Polly.Russell',
+        TWILIO_SAY_PROSODY_RATE: '90%',
+        WAIT_URL: 'https://example.com/hold.mp3',
+        ...env,
+    });
+    const personalityCache = new PersonalityCache();
+    await personalityCache.load(new FakeDatabase({
+        personality: [testPersonality],
+        phone_personality: [{ phone: TWILIO_NUMBER, name: 'tester' }],
+    }));
+
+    const app = createApp({
+        config, database, personalityCache, openAIUtility, twilioClient,
+        logger: { log() {}, warn() {}, error() {} },
+    });
+    const server = await new Promise(resolve => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    // Sends a request as Twilio would, signed for the public https URL that
+    // Fly's proxy forwards to us.
+    async function twilioRequest(path, params = {}, { method = 'GET', sign = true, headers = {} } = {}) {
+        const query = new URLSearchParams(method === 'GET' ? params : {}).toString();
+        const fullPath = query ? `${path}${path.includes('?') ? '&' : '?'}${query}` : path;
+        const publicUrl = `https://voice.example.com${fullPath}`;
+        const body = method === 'POST' ? new URLSearchParams(params).toString() : undefined;
+        const signature = twilio.getExpectedTwilioSignature(AUTH_TOKEN, publicUrl, method === 'POST' ? params : {});
+        // node:http rather than fetch, which would overwrite the Host header.
+        return new Promise((resolve, reject) => {
+            const request = http.request(`${origin}${fullPath}`, {
+                method,
+                headers: {
+                    host: 'voice.example.com',
+                    'x-forwarded-proto': 'https',
+                    ...(body && { 'content-type': 'application/x-www-form-urlencoded' }),
+                    ...(sign && { 'x-twilio-signature': signature }),
+                    ...headers,
+                },
+            }, response => {
+                let text = '';
+                response.setEncoding('utf8');
+                response.on('data', chunk => { text += chunk; });
+                response.on('end', () => resolve({ status: response.statusCode, text, type: response.headers['content-type'] }));
+            });
+            request.on('error', reject);
+            request.end(body);
+        });
+    }
+
+    return {
+        app, origin, database, openAIUtility, twilioClient, twilioRequest,
+        settle: () => Promise.all([...app.locals.pending]),
+        close: () => new Promise(resolve => server.close(resolve)),
+    };
+}

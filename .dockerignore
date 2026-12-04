@@ -1,0 +1,17 @@
+# Secrets belong in `fly secrets`, never in the image.
+.env
+.env.*
+credentials
+google-credentials.*
+*.pem
+
+.git
+node_modules
+test
+scripts
+private_personality
+personality-load.js
+mongodb-output.json
+fly.toml
+Dockerfile
+*.md

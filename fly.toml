@@ -1,0 +1,53 @@
+# Regenerated from the live app's config (`fly config show -a voice-chatgpt`),
+# moved off the retired heroku/buildpacks:20 builder onto ./Dockerfile.
+#
+# Secrets (set with `fly secrets set`, never here):
+#   TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, OPENAI_API_KEY,
+#   MONGO_URI, MONGO_DATABASE_NAME, WAIT_URL
+
+app = "voice-chatgpt"
+primary_region = "lax"
+kill_signal = "SIGINT"
+kill_timeout = "5s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  PUBLIC_BASE_URL = "https://voice-chatgpt.fly.dev"
+  OPENAI_MODEL = "gpt-5-mini"
+  OPENAI_REASONING_EFFORT = "low"
+  TWILIO_VALIDATE_SIGNATURE = "true"
+  TWILIO_MAX_RESPONSE_LENGTH = "2000"
+  TWILIO_SAY_PROSODY_RATE = "90%"
+  TWILIO_SAY_VOICE = "Polly.Russell"
+  TWILIO_SAY_VOICE_READING = "Polly.Russell"
+  TWILIO_SPEECH_TIMEOUT_SECONDS = "2"
+  TWILIO_TIMEOUT_SECONDS = "10"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The app replies to the caller after its webhook has answered, so keep one
+  # machine up rather than letting the proxy stop it mid-reply.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 20
+    hard_limit = 25
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

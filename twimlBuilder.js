@@ -1,53 +1,25 @@
-//this class is for building various types of
-//frequently used twiml blocks
-//the idea is that rather than redirecting to an endpoint that then returns the
-//twiml block, instead we just add the twiml block on in whatever endpoint we're already in
+// Builds the TwiML blocks the app uses over and over, in the configured voices.
 
-import VoiceResponse from 'twilio/lib/twiml/VoiceResponse.js';
-import twilio from 'twilio';
-
-class TwimlBuilder{
-    constructor(){
-        this.voice=process.env.TWILIO_SAY_VOICE;
-        this.rate=process.env.TWILIO_SAY_PROSODY_RATE;
+class TwimlBuilder {
+    constructor(twilioConfig) {
+        this.voice = twilioConfig.sayVoice;
+        this.voiceReading = twilioConfig.sayVoiceReading;
+        this.rate = twilioConfig.prosodyRate;
     }
 
-    //add a say() in the configured voice and language
-    say(response,message){
-        const sayObj=response.say({
-            voice:this.voice,
-        });
-        sayObj.prosody({
-            rate:this.rate
-        },message);
-
+    #sayIn(voice, response, message) {
+        response.say({ voice }).prosody({ rate: this.rate }, message);
     }
 
-    sayReading(response,message){
-        const sayObj=response.say({
-            voice:process.env.TWILIO_SAY_VOICE_READING
-            //language:this.language
-        });
-        sayObj.prosody({
-            rate:this.rate
-        },message);
-
+    // The voice for the model's replies.
+    say(response, message) {
+        this.#sayIn(this.voice, response, message);
     }
 
-    playChime(response){
-        response.play(process.env.CHIME_URL);
+    // The voice for greetings and repeated questions.
+    sayReading(response, message) {
+        this.#sayIn(this.voiceReading, response, message);
     }
-
-    //todo: make this generic, pulling the AssemblyAI info from a config object parameter
-    startStream(response){
-        console.log("req.headers.host ",req.headers.host);
-        const start = twiml.start();
-        start.stream({
-            name:'AssemblyAI',
-            url: `wss://${req.headers.host}`
-        });
-    }
-
 }
 
 export default TwimlBuilder;

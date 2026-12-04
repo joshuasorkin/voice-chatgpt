@@ -6,7 +6,7 @@ dotenv.config();
 const outputFileName = 'mongodb-output.json';
 
 async function main() {
-    const client = new MongoClient(process.env.MONGO_URI, { useNewUrlParser: true, useUnifiedTopology: true });
+    const client = new MongoClient(process.env.MONGO_URI);
 
   try {
     await client.connect();

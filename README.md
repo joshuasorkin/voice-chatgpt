@@ -1,42 +1,77 @@
-# **Voicemail-ChatGPT**
+# Voice-ChatGPT
 
-Voicemail-ChatGPT is an IVR telephony interface for communicating with [ChatGPT](https://chat.openai.com).  It is implemented in Node.js and Twilio Programmable Voice.
+Call a phone number and talk with an OpenAI model. Voice-ChatGPT is an IVR (interactive voice response) app built on Node.js and Twilio Programmable Voice: Twilio turns your speech into text, the app sends it to OpenAI, and Twilio reads the reply back to you.
 
-# Twilio configuration
+## How a call works
 
-You will need a Twilio account so that you can provide your account SID and auth token in `.env`.  You will also need a Twilio phone number.  Details on getting a free phone number are [here](https://www.twilio.com/docs/usage/tutorials/how-to-use-your-free-trial-account).
+1. You call the Twilio number and hear a greeting.
+2. You speak. When you pause for `TWILIO_SPEECH_TIMEOUT_SECONDS`, your words are sent to the model along with the rest of the conversation.
+3. You hear hold music (`WAIT_URL`) while the model answers.
+4. The model's reply is read aloud. Press any key to skip to the end of it.
+5. If you stay silent, the app repeats the question the reply ended on.
+6. Repeat from step 2 until you hang up. Each call is one conversation.
 
-Instructions for deploying a Node.js app and configuring Twilio appropriately are [here](https://www.twilio.com/docs/voice/tutorials/how-to-respond-to-incoming-phone-calls/node). Set your Twilio phone number's voice webhook to `[YOUR BASE URL]/twilio-webhook`, and set the HTTP method to GET.  Once the web server is running and the webhook is configured, you can use the service by calling your Twilio phone number from any phone.
+Each Twilio number can have its own personality (greeting and system prompt), stored in MongoDB:
 
-# Local deployment
+- `personality`: `{ name, response_initial, response_default, messages: [{ role: "system", content }] }`
+- `phone_personality`: `{ phone: "+15551234567", name }`
 
-You will need to supply the environment variables with a `.env` file in the root folder.  Environment variables are indicated throughout the code with `process.env.[VARIABLE_NAME]`.
+A number with no personality gets the built-in one in [personality_standard.js](personality_standard.js).
 
-# Space deployment
+## Configuration
 
-If you are deploying the app on [Space](deta.space), once you have generated your default `Spacefile`, add the `.env` file's environment variables to your `Spacefile` as follows (assuming `Spacefile` is in the root folder):
+Settings come from environment variables, all read in [config.js](config.js).
 
-`node env-to-spacefile`
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | yes | | Twilio credentials |
+| `OPENAI_API_KEY` | yes | | OpenAI key |
+| `MONGO_URI`, `MONGO_DATABASE_NAME` | yes | | Conversation and personality storage |
+| `OPENAI_MODEL` | | `gpt-5-mini` | Model to talk to |
+| `OPENAI_REASONING_EFFORT` | | model default | For reasoning models; `low` or `minimal` answers faster |
+| `PUBLIC_BASE_URL` | | from request | Public URL Twilio calls, e.g. `https://voice-chatgpt.fly.dev` |
+| `TWILIO_VALIDATE_SIGNATURE` | | `true` with an auth token | Reject requests not signed by Twilio |
+| `TWILIO_SAY_VOICE`, `TWILIO_SAY_VOICE_READING` | | `Polly.Joanna` | Voices for replies and for greetings |
+| `TWILIO_SAY_PROSODY_RATE` | | `100%` | Speaking rate |
+| `TWILIO_SPEECH_TIMEOUT_SECONDS` | | `auto` | Silence that ends your turn |
+| `TWILIO_TIMEOUT_SECONDS` | | `10` | Silence before the question is repeated |
+| `TWILIO_MAX_RESPONSE_LENGTH` | | `2000` | Longest single `<Say>`; longer replies are split |
+| `WAIT_URL` | | silence | Hold music URL |
 
-Note that if the value of `ABSOLUTE_URL` in `Spacefile` is not already set to the Space domain, it will need to be changed accordingly once you have run `env-to-spacefile`.  Storing your Space domain in another environment variable, such as `SPACE_URL`, may be helpful for making this change.
+## Run locally
 
-`Spacefile` will need to include the line `public: true` to allow Twilio's server to make a POST request to your app.
+Requires Node.js 22 or later.
 
-WARNING: running `env-to-spacefile` more than once will result in duplicate environmental variables being appended to `Spacefile`.
+```sh
+npm install
+cp .env.example .env   # then fill it in
+npm run smoke:openai   # checks the key and model with one real request
+npm start
+```
 
-# User instructions
+To take calls locally, expose port 3000 (for example with `ngrok http 3000`), set `PUBLIC_BASE_URL` to that URL, and point your Twilio number's voice webhook at `<PUBLIC_BASE_URL>/twilio-webhook` with method **GET**.
 
-When the server is running, users can talk to ChatGPT as follows:
+## Tests
 
-1. User calls the Twilio phone number.
-2. ChatGPT responds with a greeting.
-3. If the user waits, ChatGPT will repeat the last question it asked in its greeting.
-4. User speaks a prompt (equivalent to typing a prompt into ChatGPT's [text interface](chat.openai.com)).
-5. When the user stops speaking for TWILIO_SPEECH_TIMEOUT_SECONDS, their prompt will be sent to ChatGPT.
-6. There will be a brief sound as ChatGPT processes the prompt (based on whatever sound is at WAIT_URL).
-7. ChatGPT will speak its response.
-8. User can press any number key to skip to the end of the message (in case they don't want to wait for the entire response before asking a follow-up prompt).
-9. If the user waits, ChatGPT will repeat the last question it asked in its response, or ask a generic question if the response did not include a question.
-10. Repeat steps 4-9, until user hangs up.
+```sh
+npm test
+```
 
-During each call, the conversation history is re-submitted to ChatGPT each time the user speaks their next prompt, so a single phone call is equivalent to a single "New Chat".
+The tests run the whole call flow against in-memory fakes of Twilio, OpenAI and MongoDB, so they need no credentials. To also test against a real MongoDB, point `MONGO_TEST_URI` at a throwaway database (its test collections are dropped):
+
+```sh
+MONGO_TEST_URI="mongodb+srv://..." npm test
+```
+
+## Deploy to Fly.io
+
+The app runs on Fly.io as `voice-chatgpt`; [fly.toml](fly.toml) and the [Dockerfile](Dockerfile) are all it needs. Secrets live in Fly, never in the image (`.env` is excluded by [.dockerignore](.dockerignore)):
+
+```sh
+fly secrets set TWILIO_ACCOUNT_SID=... TWILIO_AUTH_TOKEN=... OPENAI_API_KEY=... \
+  MONGO_URI=... MONGO_DATABASE_NAME=... WAIT_URL=... --stage
+fly deploy
+fly logs
+```
+
+Then set the Twilio number's voice webhook to `https://voice-chatgpt.fly.dev/twilio-webhook` (GET).
