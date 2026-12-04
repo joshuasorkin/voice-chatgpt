@@ -1,36 +1,35 @@
-//note: because the personalities are cached in local storage once they're queried from the db,
-//changes to the database will not be reflected in the personality until the server restarts
+// Personalities are loaded from the database once, at startup: changes in the
+// database take effect when the server restarts.
+//
+// Collections:
+//   personality        { name, response_initial, response_default, messages: [{role, content}] }
+//   phone_personality  { phone, name }   maps a Twilio number to a personality
 
-//holds the data related to looking up a personality via phone number
-//so that it is available locally rather than via frequent db lookup
+import { personality as standardPersonality } from './personality_standard.js';
+
 class PersonalityCache {
-    constructor(){
-        this.personalities = null;
-        this.phone_personality = null;
-    }
-    async load(database){
-        this.database = database;
-        this.personalities = await this.getAllPersonalities();
-        this.phone_personality = await this.getPhone_Personality();
+    constructor(fallback = standardPersonality) {
+        this.fallback = fallback;
+        this.personalities = {};
+        this.phone_personality = {};
     }
 
-    async getAllPersonalities(){
-        const name_personality_dictionary = await this.database.getCollectionAsDictionary('personality','name');
-        return name_personality_dictionary;
+    async load(database) {
+        this.personalities = await database.getCollectionAsDictionary('personality', 'name');
+        this.phone_personality = await database.getCollectionAsDictionary('phone_personality', 'phone');
     }
 
-    //todo: error handling for when phone number is not recognized
-    getPersonality(phone){
-        console.log("phone:",{phone});
-        const phone_personality = this.phone_personality[phone];
-        console.log({phone_personality});
-        const personality = this.personalities[phone_personality.name];
+    // The personality for the Twilio number that was called. A number with no
+    // mapping, or a mapping to a missing personality, gets the built-in one
+    // instead of failing the call.
+    getPersonality(phone) {
+        const name = this.phone_personality[phone]?.name;
+        const personality = name && this.personalities[name];
+        if (!personality) {
+            console.warn(`No personality configured for ${phone}; using '${this.fallback.name}'`);
+            return this.fallback;
+        }
         return personality;
-    }
-
-    async getPhone_Personality(){
-        const phone_personality_dictionary = await this.database.getCollectionAsDictionary('phone_personality','phone');
-        return phone_personality_dictionary;
     }
 }
 

@@ -1,57 +1,44 @@
-class Call{
-    constructor(database,callSid,collectionName = "calls"){
+// One phone call's conversation, stored as a document in the calls collection:
+//   { callSid, userMessages: [{role: 'user'|'assistant', content}] }
+
+class Call {
+    constructor(database, callSid, collectionName = 'calls') {
         this.database = database;
         this.callSid = callSid;
-        this.userMessages = [];
         this.collectionName = collectionName;
+        this.userMessages = [];
     }
 
-    //returns the document from the calls collection
-    async getOrCreate(){
-        const newCall = {
-            callSid:this.callSid,
-            userMessages:[]
-        };
-        const result = await this.database.getOrCreateDocument(this.collectionName,{callSid:this.callSid},newCall);
-        this.userMessages = result.userMessages;
-        return result;
-    }
-
-    async get(){
-        const result = await this.database.getDocument(this.collectionName,{callSid:this.callSid});
-        return result;
-    }
-
-    async addMessage(role,message){
-        const newElement = {role:role,content:message};
-        this.userMessages.push(newElement);
-        const result = await this.database.pushToDocumentArray(
-                        this.collectionName,
-                        "callSid",
-                        this.callSid,
-                        "userMessages",
-                        newElement
+    // Loads the call's document, creating it on the first request of the call.
+    async getOrCreate() {
+        const document = await this.database.getOrCreateDocument(
+            this.collectionName,
+            { callSid: this.callSid },
+            { callSid: this.callSid, userMessages: [] },
         );
-        return result;
+        this.userMessages = [...(document.userMessages ?? [])];
+        return document;
     }
 
-    //todo: the roles probably don't belong hardcoded in the Call class,
-    //maybe OpenAIUtility.chatGPTGenerate() should produce an object with the role
-    async addUserMessage(message){
-        const result = await this.addMessage('user',message);
-        return result;
+    async get() {
+        return this.database.getDocument(this.collectionName, { callSid: this.callSid });
     }
 
-    async addAssistantMessage(message){
-        const result = await this.addMessage('assistant',message);
-        return result;
+    async addMessage(role, content) {
+        const message = { role, content };
+        this.userMessages.push(message);
+        return this.database.pushToDocumentArray(
+            this.collectionName, 'callSid', this.callSid, 'userMessages', message,
+        );
     }
 
-    //don't need this method anymore, can just use call.userMessages
-    async getUserMessages(){
-        return this.userMessages;
+    addUserMessage(message) {
+        return this.addMessage('user', message);
     }
 
+    addAssistantMessage(message) {
+        return this.addMessage('assistant', message);
+    }
 }
 
 export default Call;

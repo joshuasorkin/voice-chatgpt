@@ -40,7 +40,6 @@ Thumbs.db
 # Compiled files
 *.pem
 *.pid
-*.lock
 *.seed
 *.sqlite
 *.log
@@ -81,8 +80,7 @@ pnpm-lock.yaml
 # Bower dependency directory (https://bower.io/)
 bower_components/
 
-# Lock and config files for Yarn v1 and npm
-package-lock.json
+# npm config can hold tokens
 .npmrc
 
 # Parcel build cache (https://parceljs.org/)
@@ -121,12 +119,7 @@ build/
 # Webpack build output
 /dist/
 
-# spacefile
-Spacefile
-.space/
-
-# fly.io
-fly.toml
+# fly.io (fly.toml is committed: it holds no secrets)
 fly-postgres-credentials
 
 # google cloud credentials

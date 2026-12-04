@@ -1,0 +1,182 @@
+// The Twilio webhook endpoints. Everything external (database, OpenAI, the
+// Twilio REST client) is passed in, so tests can run the real call flow
+// against fakes.
+//
+// Call flow:
+//   1. Caller dials in -> GET /twilio-webhook: greeting inside a speech <Gather>.
+//   2. Caller speaks   -> GET /enqueue-and-process: store their words, put them
+//      on hold (<Enqueue>, music from /wait) and ask OpenAI in the background.
+//   3. Reply arrives   -> the live call is redirected (REST API) to TwiML that
+//      speaks the reply inside a new <Gather>, then back to step 1 with the
+//      reply's closing question to repeat if the caller stays silent.
+
+import express from 'express';
+import twilio from 'twilio';
+
+import Call from './Call.js';
+import StringAnalyzer from './StringAnalyzer.js';
+import TwimlBuilder from './twimlBuilder.js';
+
+const { VoiceResponse } = twilio.twiml;
+const ENDED_STATUSES = new Set(['completed', 'canceled', 'failed', 'busy', 'no-answer']);
+
+export function createApp({ config, database, personalityCache, openAIUtility, twilioClient, logger = console }) {
+    const app = express();
+    // Fly.io terminates TLS; trust its X-Forwarded-* headers so req.protocol is
+    // https, which Twilio signature checks and absolute URLs depend on.
+    app.set('trust proxy', true);
+    app.use(express.urlencoded({ extended: false }));
+
+    const twimlBuilder = new TwimlBuilder(config.twilio);
+    const stringAnalyzer = new StringAnalyzer();
+    // Background OpenAI work still running; tests await it.
+    const pending = new Set();
+    app.locals.pending = pending;
+
+    // Twilio sends its parameters in the query string for GET and the body for POST.
+    const param = (req, name) => req.query?.[name] ?? req.body?.[name];
+    const baseUrl = req => config.publicBaseUrl ?? `${req.protocol}://${req.get('host')}`;
+
+    // Rejects requests not signed with our Twilio auth token, so nobody else
+    // can spend our OpenAI credit. Not twilio.webhook(): it turns every %3F in
+    // the URL into "?" before checking, which breaks our ?question=...%3F URLs.
+    function twilioOnly(req, res, next) {
+        if (!config.twilio.validateSignature) return next();
+        const signature = req.get('x-twilio-signature');
+        if (!signature) return res.status(400).type('text/plain').send('Missing X-Twilio-Signature header');
+        const url = baseUrl(req) + req.originalUrl;
+        const params = req.method === 'POST' ? (req.body ?? {}) : {};
+        if (!twilio.validateRequest(config.twilio.authToken, signature, url, params)) {
+            logger.warn(`Rejected request with a bad Twilio signature: ${req.method} ${req.path}`);
+            return res.status(403).type('text/plain').send('Invalid Twilio signature');
+        }
+        next();
+    }
+    const sendTwiml = (res, twiml) => res.type('text/xml').send(twiml.toString());
+
+    app.get('/health', (req, res) => res.json({ ok: true }));
+
+    app.get('/twilio-webhook', twilioOnly, async (req, res, next) => {
+        try {
+            const twiml = new VoiceResponse();
+            const speechResult = param(req, 'SpeechResult');
+            if (speechResult) {
+                twiml.redirect({ method: 'GET' }, `/enqueue-and-process?SpeechResult=${encodeURIComponent(speechResult)}`);
+                return sendTwiml(res, twiml);
+            }
+
+            const personality = personalityCache.getPersonality(param(req, 'Called'));
+            const question = req.query.question;
+            let greeting = question;
+            if (!greeting) {
+                const call = new Call(database, param(req, 'CallSid'));
+                await call.getOrCreate();
+                greeting = call.userMessages.length === 0
+                    ? personality.response_initial
+                    : personality.response_default;
+            }
+
+            const gather = twiml.gather({
+                input: 'speech',
+                action: '/enqueue-and-process',
+                method: 'GET',
+                speechTimeout: config.twilio.speechTimeout,
+                timeout: config.twilio.gatherTimeout,
+            });
+            twimlBuilder.sayReading(gather, greeting);
+            // Silence: come back here and ask again.
+            twiml.redirect({ method: 'GET' }, `/twilio-webhook${question ? `?question=${encodeURIComponent(question)}` : ''}`);
+            sendTwiml(res, twiml);
+        } catch (error) {
+            next(error);
+        }
+    });
+
+    app.get('/enqueue-and-process', twilioOnly, async (req, res, next) => {
+        try {
+            const userSpeech = param(req, 'SpeechResult')?.trim();
+            if (!userSpeech) {
+                const twiml = new VoiceResponse();
+                twiml.redirect({ method: 'GET' }, '/twilio-webhook');
+                return sendTwiml(res, twiml);
+            }
+
+            const personality = personalityCache.getPersonality(param(req, 'Called'));
+            const call = new Call(database, param(req, 'CallSid'));
+            await call.getOrCreate();
+            await call.addUserMessage(userSpeech);
+
+            const twiml = new VoiceResponse();
+            twiml.enqueue({ waitUrl: '/wait' }, 'holdQueue');
+
+            const task = processCall(call, baseUrl(req), personality)
+                .catch(error => logger.error('processCall failed', error))
+                .finally(() => pending.delete(task));
+            pending.add(task);
+
+            sendTwiml(res, twiml);
+        } catch (error) {
+            next(error);
+        }
+    });
+
+    // Hold music while OpenAI thinks. Twilio requests the waitUrl with POST.
+    app.post('/wait', twilioOnly, (req, res) => {
+        const twiml = new VoiceResponse();
+        if (config.twilio.waitUrl) twiml.play({ loop: 0 }, config.twilio.waitUrl);
+        else twiml.pause({ length: 30 });
+        sendTwiml(res, twiml);
+    });
+
+    // An unexpected failure still gives the caller something to hear rather
+    // than Twilio's "application error" message.
+    app.use((error, req, res, next) => {
+        logger.error(`Error handling ${req.method} ${req.path}`, error);
+        const twiml = new VoiceResponse();
+        twimlBuilder.say(twiml, 'Sorry, something went wrong. Please try again.');
+        twiml.redirect({ method: 'GET' }, '/twilio-webhook');
+        res.status(200);
+        sendTwiml(res, twiml);
+    });
+
+    // While the caller is on hold: get the reply, then take the call out of the
+    // queue by pointing it at TwiML that speaks the reply.
+    async function processCall(call, absoluteUrl, personality) {
+        let text;
+        try {
+            text = stringAnalyzer.toSpeech(await openAIUtility.chatGPTGenerate(call.userMessages, personality));
+            await call.addAssistantMessage(text);
+        } catch (error) {
+            logger.error('OpenAI request failed', error);
+            text = 'Sorry, there was an error while processing your request.';
+        }
+
+        const twilioCall = twilioClient.calls(call.callSid);
+        const { status } = await twilioCall.fetch();
+        if (ENDED_STATUSES.has(status)) {
+            logger.log(`Call ${call.callSid} ended (${status}) before the reply was ready`);
+            return;
+        }
+        await twilioCall.update({ twiml: sayAndGather(text, absoluteUrl).toString() });
+    }
+
+    // Speak the reply inside a Gather, so the caller can press a key to skip
+    // ahead or start talking once it ends.
+    function sayAndGather(text, absoluteUrl) {
+        const twiml = new VoiceResponse();
+        const question = stringAnalyzer.getFinalQuestion(text);
+        const gather = twiml.gather({
+            input: 'dtmf speech',
+            speechTimeout: config.twilio.speechTimeout,
+            method: 'GET',
+            action: `${absoluteUrl}/twilio-webhook${question ? `?question=${encodeURIComponent(question)}` : ''}`,
+            actionOnEmptyResult: true,
+        });
+        for (const fragment of stringAnalyzer.splitStringIntoFragments(text, config.twilio.maxSayLength)) {
+            twimlBuilder.say(gather, fragment);
+        }
+        return twiml;
+    }
+
+    return app;
+}

@@ -1,0 +1,48 @@
+import OpenAI from 'openai';
+
+// Added to every conversation, whatever the personality says: the answer is
+// read aloud by a text-to-speech voice, so formatting would be spoken literally.
+export const VOICE_SYSTEM_PROMPT =
+    'You are talking with someone over a phone call. Your reply will be read aloud by a ' +
+    'text-to-speech voice, so write plain spoken sentences: no markdown, no bullet points, ' +
+    'no headings, no emoji, no URLs, and no code blocks.';
+
+class OpenAIUtility {
+    // `client` can be injected for tests; otherwise a real OpenAI client is built.
+    constructor(config, client) {
+        this.config = config;
+        this.openai = client ?? new OpenAI({
+            apiKey: config.apiKey,
+            timeout: config.timeoutMs,
+            maxRetries: config.maxRetries,
+        });
+    }
+
+    buildMessages(userMessages, personality) {
+        return [
+            { role: 'system', content: VOICE_SYSTEM_PROMPT },
+            ...(personality?.messages ?? []),
+            ...userMessages.map(({ role, content }) => ({ role, content })),
+        ];
+    }
+
+    // Returns the assistant's reply text. Throws on any failure, so callers
+    // never mistake an error object for a reply.
+    async chatGPTGenerate(userMessages, personality) {
+        const request = {
+            model: this.config.model,
+            messages: this.buildMessages(userMessages, personality),
+        };
+        if (this.config.reasoningEffort) request.reasoning_effort = this.config.reasoningEffort;
+        if (this.config.maxCompletionTokens) request.max_completion_tokens = this.config.maxCompletionTokens;
+
+        const completion = await this.openai.chat.completions.create(request);
+        const content = completion.choices?.[0]?.message?.content?.trim();
+        if (!content) {
+            throw new Error(`OpenAI returned no text (finish_reason: ${completion.choices?.[0]?.finish_reason})`);
+        }
+        return content;
+    }
+}
+
+export default OpenAIUtility;
