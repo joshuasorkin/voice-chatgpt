@@ -7,6 +7,14 @@ export const VOICE_SYSTEM_PROMPT =
     'text-to-speech voice, so write plain spoken sentences: no markdown, no bullet points, ' +
     'no headings, no emoji, no URLs, and no code blocks.';
 
+// Added after the personality's instructions, so it has the last word on
+// length: long replies are tiring to listen to and can't be skimmed.
+export const VOICE_LENGTH_PROMPT =
+    'Keep every reply to one short paragraph: no more than about 60 words, using short, ' +
+    'simple sentences, so it takes under 25 seconds to say aloud. Only give a longer ' +
+    'answer when the caller explicitly asks for one, or asks for something that cannot ' +
+    'be done briefly, like a story, step-by-step instructions, or a detailed explanation.';
+
 class OpenAIUtility {
     // `client` can be injected for tests; otherwise a real OpenAI client is built.
     constructor(config, client) {
@@ -22,6 +30,7 @@ class OpenAIUtility {
         return [
             { role: 'system', content: VOICE_SYSTEM_PROMPT },
             ...(personality?.messages ?? []),
+            { role: 'system', content: VOICE_LENGTH_PROMPT },
             ...userMessages.map(({ role, content }) => ({ role, content })),
         ];
     }
