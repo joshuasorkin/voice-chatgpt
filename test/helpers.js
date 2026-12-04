@@ -3,7 +3,9 @@
 
 import http from 'node:http';
 import twilio from 'twilio';
+import WebSocket from 'ws';
 import { createApp } from '../app.js';
+import { attachRelay } from '../relay.js';
 import { loadConfig } from '../config.js';
 import PersonalityCache from '../PersonalityCache.js';
 
@@ -39,6 +41,11 @@ export class FakeDatabase {
         (document[keyUpdate] ??= []).push(structuredClone(valueUpdate));
         return { matchedCount: 1, modifiedCount: 1 };
     }
+    async popFromDocumentArray(name, keyDocument, valueDocument, keyUpdate) {
+        const document = this.#collection(name).find(d => d[keyDocument] === valueDocument);
+        document?.[keyUpdate]?.pop();
+        return { matchedCount: document ? 1 : 0, modifiedCount: document ? 1 : 0 };
+    }
     async getCollectionAsDictionary(name, key) {
         return Object.fromEntries(this.#collection(name).map(d => [d[key], structuredClone(d)]));
     }
@@ -55,6 +62,24 @@ export class FakeOpenAI {
         this.requests.push({ userMessages: structuredClone(userMessages), personality });
         if (this.reply instanceof Error) throw this.reply;
         return typeof this.reply === 'function' ? this.reply(userMessages, personality) : this.reply;
+    }
+
+    // Streams the reply word by word. With `hold` set, stops after the first
+    // word and waits until aborted, like a long reply being cut off.
+    async *streamReply(userMessages, personality, { signal } = {}) {
+        this.requests.push({ userMessages: structuredClone(userMessages), personality });
+        if (this.reply instanceof Error) throw this.reply;
+        const text = typeof this.reply === 'function' ? this.reply(userMessages, personality) : this.reply;
+        const words = text.match(/\S+\s*/g) ?? [];
+        for (const [index, word] of words.entries()) {
+            if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
+            yield word;
+            if (this.hold && index === 0) {
+                // Like the real SDK: an aborted stream just ends, no error.
+                await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+                return;
+            }
+        }
     }
 }
 
@@ -97,13 +122,12 @@ export async function startApp({
         phone_personality: [{ phone: TWILIO_NUMBER, name: 'tester' }],
     }));
 
-    const app = createApp({
-        config, database, personalityCache, openAIUtility, twilioClient,
-        logger: { log() {}, warn() {}, error() {} },
-    });
+    const logger = { log() {}, warn() {}, error() {} };
+    const app = createApp({ config, database, personalityCache, openAIUtility, twilioClient, logger });
     const server = await new Promise(resolve => {
         const s = app.listen(0, '127.0.0.1', () => resolve(s));
     });
+    attachRelay(server, { config, database, personalityCache, openAIUtility, logger });
     const origin = `http://127.0.0.1:${server.address().port}`;
 
     // Sends a request as Twilio would, signed for the public https URL that
@@ -136,8 +160,31 @@ export async function startApp({
         });
     }
 
+    // Opens the relay WebSocket as Twilio would. Resolves once connected, with
+    // `next()` to await the next message from the app; rejects if refused.
+    function relaySocket({ sign = true, path = '/relay' } = {}) {
+        const signature = twilio.getExpectedTwilioSignature(AUTH_TOKEN, `wss://voice.example.com${path}`, {});
+        const ws = new WebSocket(`${origin.replace('http', 'ws')}${path}`, {
+            headers: { host: 'voice.example.com', ...(sign && { 'x-twilio-signature': signature }) },
+        });
+        const inbox = [];
+        const waiting = [];
+        ws.on('message', data => {
+            const message = JSON.parse(data.toString());
+            const waiter = waiting.shift();
+            if (waiter) waiter(message); else inbox.push(message);
+        });
+        ws.sendJson = message => ws.send(JSON.stringify(message));
+        ws.next = () => inbox.length ? Promise.resolve(inbox.shift()) : new Promise(resolve => waiting.push(resolve));
+        return new Promise((resolve, reject) => {
+            ws.on('open', () => resolve(ws));
+            ws.on('unexpected-response', (req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
+            ws.on('error', reject);
+        });
+    }
+
     return {
-        app, origin, database, openAIUtility, twilioClient, twilioRequest,
+        app, origin, relaySocket, database, openAIUtility, twilioClient, twilioRequest,
         settle: () => Promise.all([...app.locals.pending]),
         close: () => new Promise(resolve => server.close(resolve)),
     };

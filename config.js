@@ -45,6 +45,17 @@ export function loadConfig(env = process.env) {
             maxRetries: int(env.OPENAI_MAX_RETRIES, 1),
         },
 
+        // ConversationRelay (the /relay-webhook flow). Unset values use Twilio's
+        // defaults: ElevenLabs voice, Deepgram transcription.
+        relay: {
+            ttsProvider: env.RELAY_TTS_PROVIDER || 'ElevenLabs',
+            voice: env.RELAY_VOICE || null,
+            language: env.RELAY_LANGUAGE || 'en-US',
+            transcriptionProvider: env.RELAY_TRANSCRIPTION_PROVIDER || null,
+            // How sure the caller must be speaking before the voice stops.
+            interruptSensitivity: env.RELAY_INTERRUPT_SENSITIVITY || null,
+        },
+
         mongo: {
             uri: env.MONGO_URI,
             databaseName: env.MONGO_DATABASE_NAME,

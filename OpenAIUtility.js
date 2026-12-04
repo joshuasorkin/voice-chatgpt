@@ -26,17 +26,33 @@ class OpenAIUtility {
         ];
     }
 
-    // Returns the assistant's reply text. Throws on any failure, so callers
-    // never mistake an error object for a reply.
-    async chatGPTGenerate(userMessages, personality) {
+    #request(userMessages, personality, extra = {}) {
         const request = {
             model: this.config.model,
             messages: this.buildMessages(userMessages, personality),
+            ...extra,
         };
         if (this.config.reasoningEffort) request.reasoning_effort = this.config.reasoningEffort;
         if (this.config.maxCompletionTokens) request.max_completion_tokens = this.config.maxCompletionTokens;
+        return request;
+    }
 
-        const completion = await this.openai.chat.completions.create(request);
+    // Yields the reply's text as it is generated. Stops when `signal` aborts.
+    async *streamReply(userMessages, personality, { signal } = {}) {
+        const stream = await this.openai.chat.completions.create(
+            this.#request(userMessages, personality, { stream: true }),
+            { signal },
+        );
+        for await (const chunk of stream) {
+            const token = chunk.choices?.[0]?.delta?.content;
+            if (token) yield token;
+        }
+    }
+
+    // Returns the assistant's reply text. Throws on any failure, so callers
+    // never mistake an error object for a reply.
+    async chatGPTGenerate(userMessages, personality) {
+        const completion = await this.openai.chat.completions.create(this.#request(userMessages, personality));
         const content = completion.choices?.[0]?.message?.content?.trim();
         if (!content) {
             throw new Error(`OpenAI returned no text (finish_reason: ${completion.choices?.[0]?.finish_reason})`);

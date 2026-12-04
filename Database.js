@@ -46,6 +46,14 @@ class Database {
         );
     }
 
+    // Removes the last element of an array field.
+    popFromDocumentArray(collectionName, keyDocument, valueDocument, keyUpdate) {
+        return this.database.collection(collectionName).updateOne(
+            { [keyDocument]: valueDocument },
+            { $pop: { [keyUpdate]: 1 } },
+        );
+    }
+
     async getCollectionAsDictionary(collectionName, keyDocument) {
         const documents = await this.database.collection(collectionName).find().toArray();
         return Object.fromEntries(documents.map(document => [document[keyDocument], document]));

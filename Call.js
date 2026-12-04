@@ -32,6 +32,13 @@ class Call {
         );
     }
 
+    async removeLastMessage() {
+        this.userMessages.pop();
+        return this.database.popFromDocumentArray(
+            this.collectionName, 'callSid', this.callSid, 'userMessages',
+        );
+    }
+
     addUserMessage(message) {
         return this.addMessage('user', message);
     }
