@@ -11,6 +11,12 @@ Call a phone number and talk with an OpenAI model. Voice-ChatGPT is an IVR (inte
 5. If you stay silent, the app repeats the question the reply ended on.
 6. Repeat from step 2 until you hang up. Each call is one conversation.
 
+### Fast, natural voice: ConversationRelay
+
+Point a number's voice webhook at `<PUBLIC_BASE_URL>/relay-webhook` (GET or POST) instead of `/twilio-webhook` to use [ConversationRelay](https://www.twilio.com/docs/voice/conversationrelay). Twilio then transcribes the caller and speaks with an ElevenLabs voice. The app streams the model's reply to Twilio over a WebSocket (`/relay`, see [relay.js](relay.js)) as the reply is written, so it starts talking about a second after you stop. There's no hold music, and you can interrupt it mid-sentence; the conversation history keeps only the part of the reply you actually heard.
+
+ConversationRelay costs extra per minute (see Twilio's pricing). Before it works, accept the *Predictive and Generative AI/ML Features Addendum* in the Twilio console (Voice > Settings > Privacy & Security).
+
 Each Twilio number can have its own personality (greeting and system prompt), stored in MongoDB:
 
 - `personality`: `{ name, response_initial, response_default, messages: [{ role: "system", content }] }`
@@ -28,7 +34,7 @@ Settings come from environment variables, all read in [config.js](config.js).
 | `OPENAI_API_KEY` | yes | | OpenAI key |
 | `MONGO_URI`, `MONGO_DATABASE_NAME` | yes | | Conversation and personality storage |
 | `OPENAI_MODEL` | | `gpt-5-mini` | Model to talk to |
-| `OPENAI_REASONING_EFFORT` | | model default | For reasoning models; `low` or `minimal` answers faster |
+| `OPENAI_REASONING_EFFORT` | | model default | For reasoning models. Use `minimal` for calls: with `low`, `gpt-5-mini` takes about 5 s to start replying, against about 1 s |
 | `PUBLIC_BASE_URL` | | from request | Public URL Twilio calls, e.g. `https://voice-chatgpt.fly.dev` |
 | `TWILIO_VALIDATE_SIGNATURE` | | `true` with an auth token | Reject requests not signed by Twilio |
 | `TWILIO_SAY_VOICE`, `TWILIO_SAY_VOICE_READING` | | `Polly.Joanna` | Voices for replies and for greetings |
@@ -37,6 +43,11 @@ Settings come from environment variables, all read in [config.js](config.js).
 | `TWILIO_TIMEOUT_SECONDS` | | `10` | Silence before the question is repeated |
 | `TWILIO_MAX_RESPONSE_LENGTH` | | `2000` | Longest single `<Say>`; longer replies are split |
 | `WAIT_URL` | | silence | Hold music URL |
+| `RELAY_TTS_PROVIDER` | | `ElevenLabs` | ConversationRelay voice provider: `ElevenLabs`, `Google` or `Amazon` |
+| `RELAY_VOICE` | | Twilio's default | Voice ID, e.g. `en-US-Chirp3-HD-Aoede` (Google) or an ElevenLabs ID |
+| `RELAY_LANGUAGE` | | `en-US` | Language for speech in both directions |
+| `RELAY_TRANSCRIPTION_PROVIDER` | | Twilio's default | `Deepgram` or `Google` |
+| `RELAY_INTERRUPT_SENSITIVITY` | | `high` | How readily speech interrupts the voice: `high`, `medium`, `low` |
 
 ## Run locally
 

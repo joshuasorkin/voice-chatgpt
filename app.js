@@ -14,6 +14,7 @@ import express from 'express';
 import twilio from 'twilio';
 
 import Call from './Call.js';
+import { RELAY_PATH } from './relay.js';
 import StringAnalyzer from './StringAnalyzer.js';
 import TwimlBuilder from './twimlBuilder.js';
 
@@ -125,6 +126,41 @@ export function createApp({ config, database, personalityCache, openAIUtility, t
         const twiml = new VoiceResponse();
         if (config.twilio.waitUrl) twiml.play({ loop: 0 }, config.twilio.waitUrl);
         else twiml.pause({ length: 30 });
+        sendTwiml(res, twiml);
+    });
+
+    // ConversationRelay flow: point a number's voice webhook here (GET or POST)
+    // instead of /twilio-webhook. Twilio then handles speech both ways and
+    // talks to us over the WebSocket in relay.js.
+    app.all('/relay-webhook', twilioOnly, (req, res) => {
+        const called = param(req, 'Called') ?? param(req, 'To');
+        const personality = personalityCache.getPersonality(called);
+        const { relay } = config;
+        const twiml = new VoiceResponse();
+        const conversationRelay = twiml.connect({ action: '/relay-ended' }).conversationRelay({
+            url: `${baseUrl(req).replace(/^http/, 'ws')}${RELAY_PATH}`,
+            welcomeGreeting: personality.response_initial,
+            language: relay.language,
+            ttsProvider: relay.ttsProvider,
+            ...(relay.voice && { voice: relay.voice }),
+            ...(relay.transcriptionProvider && { transcriptionProvider: relay.transcriptionProvider }),
+            ...(relay.interruptSensitivity && { interruptSensitivity: relay.interruptSensitivity }),
+            interruptible: 'any',
+        });
+        if (called) conversationRelay.parameter({ name: 'called', value: called });
+        sendTwiml(res, twiml);
+    });
+
+    // Twilio calls this when the relay session ends. If it failed (say, the
+    // WebSocket dropped), apologise rather than leave the caller in silence.
+    app.post('/relay-ended', twilioOnly, (req, res) => {
+        const twiml = new VoiceResponse();
+        const status = param(req, 'SessionStatus');
+        if (status === 'failed') {
+            logger.error(`Relay session failed: ${param(req, 'ErrorCode')} ${param(req, 'ErrorMessage')}`);
+            twimlBuilder.say(twiml, 'Sorry, something went wrong. Please call back.');
+        }
+        twiml.hangup();
         sendTwiml(res, twiml);
     });
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import Call from '../Call.js';
 import { loadConfig } from '../config.js';
-import OpenAIUtility, { VOICE_SYSTEM_PROMPT } from '../OpenAIUtility.js';
+import OpenAIUtility, { VOICE_LENGTH_PROMPT, VOICE_SYSTEM_PROMPT } from '../OpenAIUtility.js';
 import PersonalityCache from '../PersonalityCache.js';
 import StringAnalyzer from '../StringAnalyzer.js';
 import { FakeDatabase, testPersonality } from './helpers.js';
@@ -109,7 +109,7 @@ describe('OpenAIUtility', () => {
     }
     const ok = { choices: [{ message: { content: '  Hi there!  ' }, finish_reason: 'stop' }] };
 
-    it('sends voice rules, personality, then conversation, to the configured model', async () => {
+    it('sends voice rules, personality, the length limit, then conversation, to the configured model', async () => {
         const client = fakeClient(ok);
         const util = new OpenAIUtility({ model: 'some-model' }, client);
         const reply = await util.chatGPTGenerate([{ role: 'user', content: 'hey', _id: 'x' }], testPersonality);
@@ -119,6 +119,7 @@ describe('OpenAIUtility', () => {
         assert.deepEqual(request.messages, [
             { role: 'system', content: VOICE_SYSTEM_PROMPT },
             { role: 'system', content: 'Be a test.' },
+            { role: 'system', content: VOICE_LENGTH_PROMPT },
             { role: 'user', content: 'hey' },
         ]);
         assert.equal('reasoning_effort' in request, false);

@@ -17,7 +17,7 @@ kill_timeout = "5s"
   PORT = "8080"
   PUBLIC_BASE_URL = "https://voice-chatgpt.fly.dev"
   OPENAI_MODEL = "gpt-5-mini"
-  OPENAI_REASONING_EFFORT = "low"
+  OPENAI_REASONING_EFFORT = "minimal"
   TWILIO_VALIDATE_SIGNATURE = "true"
   TWILIO_MAX_RESPONSE_LENGTH = "2000"
   TWILIO_SAY_PROSODY_RATE = "90%"
@@ -25,6 +25,9 @@ kill_timeout = "5s"
   TWILIO_SAY_VOICE_READING = "Polly.Russell"
   TWILIO_SPEECH_TIMEOUT_SECONDS = "2"
   TWILIO_TIMEOUT_SECONDS = "10"
+  # ConversationRelay voice: "Clara", a young Australian woman (ElevenLabs).
+  RELAY_TTS_PROVIDER = "ElevenLabs"
+  RELAY_VOICE = "tyepWYJJwJM9TTFIg5U7"
 
 [http_service]
   internal_port = 8080
