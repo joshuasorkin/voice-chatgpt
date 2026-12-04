@@ -25,6 +25,9 @@ kill_timeout = "5s"
   TWILIO_SAY_VOICE_READING = "Polly.Russell"
   TWILIO_SPEECH_TIMEOUT_SECONDS = "2"
   TWILIO_TIMEOUT_SECONDS = "10"
+  # ConversationRelay voice: "Clara", a young Australian woman (ElevenLabs).
+  RELAY_TTS_PROVIDER = "ElevenLabs"
+  RELAY_VOICE = "tyepWYJJwJM9TTFIg5U7"
 
 [http_service]
   internal_port = 8080
