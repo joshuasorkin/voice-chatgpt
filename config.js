@@ -56,6 +56,13 @@ export function loadConfig(env = process.env) {
             interruptSensitivity: env.RELAY_INTERRUPT_SENSITIVITY || null,
         },
 
+        // POST /usage-alert phones this number when a Twilio usage trigger
+        // fires (e.g. a daily spending limit). Keep both in secrets, not here.
+        alert: {
+            phoneNumber: env.ALERT_PHONE_NUMBER || null,
+            callerId: env.ALERT_CALLER_ID || null,
+        },
+
         mongo: {
             uri: env.MONGO_URI,
             databaseName: env.MONGO_DATABASE_NAME,

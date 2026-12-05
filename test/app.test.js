@@ -178,3 +178,61 @@ describe('call flow', () => {
         assert.equal(res.status, 200);
     });
 });
+
+describe('/usage-alert', () => {
+    let ctx;
+    afterEach(async () => ctx?.close());
+    const alertEnv = { ALERT_PHONE_NUMBER: '+15550002222', ALERT_CALLER_ID: TWILIO_NUMBER };
+    const trigger = (extra = {}) => ({
+        AccountSid: 'AC1', UsageTriggerSid: 'UT1', IdempotencyToken: 'tok-1', UsageCategory: 'totalprice',
+        TriggerBy: 'price', TriggerValue: '20', CurrentValue: '23.456', Recurring: 'daily', ...extra,
+    });
+
+    it('phones the owner with what was crossed', async () => {
+        const twilioClient = new FakeTwilioClient();
+        ctx = await startApp({ env: alertEnv, twilioClient });
+        const res = await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        assert.equal(res.status, 204);
+        assert.equal(twilioClient.created.length, 1);
+        const call = twilioClient.created[0];
+        assert.equal(call.to, '+15550002222');
+        assert.equal(call.from, TWILIO_NUMBER);
+        assert.match(call.twiml, /spending has reached 23\.46 dollars today, over your limit of 20\.00 dollars/);
+    });
+
+    it('calls only once when Twilio retries the same callback', async () => {
+        const twilioClient = new FakeTwilioClient();
+        ctx = await startApp({ env: alertEnv, twilioClient });
+        await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        const retry = await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        assert.equal(retry.status, 204);
+        assert.equal(twilioClient.created.length, 1);
+    });
+
+    it('fails, so Twilio retries, when the call cannot be placed', async () => {
+        const twilioClient = new FakeTwilioClient();
+        twilioClient.failCreate = new Error('network down');
+        ctx = await startApp({ env: alertEnv, twilioClient });
+        const res = await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        assert.equal(res.status, 502);
+        twilioClient.failCreate = null;
+        await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        assert.equal(twilioClient.created.length, 1);
+    });
+
+    it('reports an error when no alert number is configured', async () => {
+        const twilioClient = new FakeTwilioClient();
+        ctx = await startApp({ twilioClient });
+        const res = await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST' });
+        assert.equal(res.status, 500);
+        assert.equal(twilioClient.created.length, 0);
+    });
+
+    it('refuses unsigned requests', async () => {
+        const twilioClient = new FakeTwilioClient();
+        ctx = await startApp({ env: alertEnv, twilioClient });
+        const res = await ctx.twilioRequest('/usage-alert', trigger(), { method: 'POST', sign: false });
+        assert.equal(res.status, 400);
+        assert.equal(twilioClient.created.length, 0);
+    });
+});

@@ -164,6 +164,40 @@ export function createApp({ config, database, personalityCache, openAIUtility, t
         sendTwiml(res, twiml);
     });
 
+    // Callback for Twilio usage triggers (Console: Usage > Triggers). Phones
+    // the owner and reads out what was crossed. Twilio retries callbacks, so
+    // each IdempotencyToken is only acted on once.
+    const alertsSent = new Set();
+    app.post('/usage-alert', twilioOnly, async (req, res) => {
+        const { phoneNumber, callerId } = config.alert;
+        const token = param(req, 'IdempotencyToken') ?? param(req, 'UsageTriggerSid');
+        const value = Number(param(req, 'CurrentValue'));
+        const limit = Number(param(req, 'TriggerValue'));
+        const money = param(req, 'TriggerBy') === 'price';
+        const amount = n => (money ? `${n.toFixed(2)} dollars` : String(n));
+        const period = { daily: 'today', monthly: 'this month', yearly: 'this year' }[param(req, 'Recurring')] ?? 'so far';
+        const message = `This is your voice chat G P T app. Twilio usage alert: ${param(req, 'UsageCategory') === 'totalprice' ? 'spending' : param(req, 'UsageCategory')} `
+            + `has reached ${amount(value)} ${period}, over your limit of ${amount(limit)}. Please check your Twilio account.`;
+        logger.warn(`Usage alert: ${message}`);
+
+        if (!phoneNumber || !callerId) {
+            logger.error('Usage alert received, but ALERT_PHONE_NUMBER or ALERT_CALLER_ID is not set');
+            return res.status(500).type('text/plain').send('Alert phone number not configured');
+        }
+        if (alertsSent.has(token)) return res.sendStatus(204);
+        try {
+            const twiml = new VoiceResponse();
+            twimlBuilder.say(twiml, message);
+            twimlBuilder.say(twiml, message);
+            await twilioClient.calls.create({ to: phoneNumber, from: callerId, twiml: twiml.toString() });
+            alertsSent.add(token);
+            res.sendStatus(204);
+        } catch (error) {
+            logger.error('Could not place the usage alert call', error);
+            res.status(502).type('text/plain').send('Could not place the alert call');
+        }
+    });
+
     // An unexpected failure still gives the caller something to hear rather
     // than Twilio's "application error" message.
     app.use((error, req, res, next) => {

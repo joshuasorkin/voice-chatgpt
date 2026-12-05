@@ -95,6 +95,15 @@ Settings come from environment variables, all read in [config.js](config.js). Fo
 | `TWILIO_MAX_RESPONSE_LENGTH` | `2000` | Longest single `<Say>`; longer replies are split at sentence ends |
 | `WAIT_URL` | silence | Hold music URL |
 
+**Spending alerts**
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ALERT_PHONE_NUMBER` | none | Number to phone when a Twilio usage trigger fires, in E.164 form (`+1...`) |
+| `ALERT_CALLER_ID` | none | One of your Twilio numbers, to place that call from |
+
+Keep both as secrets rather than in `fly.toml`. Then create a usage trigger (Twilio Console > Monitor > Usage triggers, or the API) with its callback set to `POST https://voice-chatgpt.fly.dev/usage-alert`. For example, a daily trigger on `totalprice` at `20` phones you when a day's spending reaches $20. Twilio records usage hours after the fact, so expect the call some hours after the spending.
+
 ## Run locally
 
 Requires Node.js 22 or later.
@@ -140,7 +149,7 @@ Then point each Twilio number's voice webhook at `https://voice-chatgpt.fly.dev/
 | File | What it does |
 | --- | --- |
 | [index.js](index.js) | Starts the server: loads settings, connects to MongoDB, loads personalities |
-| [app.js](app.js) | Web endpoints for both flows, and the Twilio signature check |
+| [app.js](app.js) | Web endpoints for both flows, the spending-alert callback, and the Twilio signature check |
 | [relay.js](relay.js) | ConversationRelay WebSocket: streams replies, handles interruptions |
 | [OpenAIUtility.js](OpenAIUtility.js) | Builds the model request (voice rules, personality, conversation) and calls OpenAI |
 | [Call.js](Call.js), [Database.js](Database.js) | Conversation storage in MongoDB |
