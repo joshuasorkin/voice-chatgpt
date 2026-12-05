@@ -87,12 +87,19 @@ export class FakeTwilioClient {
     constructor(status = 'in-progress') {
         this.status = status;
         this.updates = [];
-    }
-    calls(sid) {
-        return {
+        this.created = [];
+        this.failCreate = null;
+        // Like the real client: calls(sid) for one call, calls.create() for a new one.
+        this.calls = Object.assign(sid => ({
             fetch: async () => ({ sid, status: this.status }),
             update: async params => { this.updates.push({ sid, ...params }); return { sid }; },
-        };
+        }), {
+            create: async params => {
+                if (this.failCreate) throw this.failCreate;
+                this.created.push(params);
+                return { sid: `CA-new-${this.created.length}` };
+            },
+        });
     }
 }
 
